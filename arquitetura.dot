@@ -1,0 +1,64 @@
+digraph G {
+  rankdir=TB; splines=true;
+  graph [fontname="Helvetica", fontsize=20, labelloc=t, label="Arquitetura - Venda de ingressos de alta concorrência (C# / .NET 8)", pad=0.4, nodesep=0.5, ranksep=0.8];
+  node  [fontname="Helvetica", fontsize=12, shape=box, style="rounded,filled", fillcolor="#FFFFFF", color="#444444"];
+  edge  [fontname="Helvetica", fontsize=10, color="#555555"];
+
+  user [label="Usuários\n(milhões de acessos)", shape=oval, fillcolor="#E8F0FE"];
+
+  subgraph cluster_edge {
+    label="Borda"; style="rounded,filled"; fillcolor="#F5F5F5"; color="#BBBBBB";
+    cdn [label="CDN\n(front estático em cache)"];
+    waf [label="WAF + Anti-bot\nrate limit por IP/usuário\nCAPTCHA"];
+  }
+
+  subgraph cluster_fila {
+    label="Fila virtual (justiça)"; style="rounded,filled"; fillcolor="#FFF4E5"; color="#E0A040";
+    sala [label="Sala de espera (ASP.NET Core + SignalR\nmostra posição em tempo real)\nquem entra antes da abertura\nrecebe posição SORTEADA;\ndepois, ordem de chegada\n(horário do servidor)"];
+    fila [label="Fila FIFO\n(Redis Sorted Set)"];
+    adm  [label="Controle de admissão\n(.NET BackgroundService)\nlibera N usuários/s conforme\nestoque restante e capacidade;\nentrega token assinado (JWT)"];
+  }
+
+  subgraph cluster_app {
+    label="Aplicação .NET 8 (Kubernetes, autoscaling HPA)"; style="rounded,filled"; fillcolor="#EEF7EE"; color="#5AA05A";
+    lb  [label="Load Balancer"];
+    gw  [label="API Gateway (YARP)\nvalida token da fila\n1 sessão por CPF"];
+    cat [label="Catalog API (ASP.NET Core)\n(setores, preços - IMemoryCache)"];
+    res [label="Reservation API (ASP.NET Core)\nStackExchange.Redis"];
+    ped [label="Orders API (ASP.NET Core)\nEF Core"];
+    pag [label="Payment API (ASP.NET Core)\nidempotency key + Polly (retry)"];
+    notif [label="Notification Worker (.NET)\ne-mail / app com ingresso"];
+  }
+
+  subgraph cluster_dados {
+    label="Dados"; style="rounded,filled"; fillcolor="#F0EEFA"; color="#7A6AC0";
+    redis [label="Redis - estoque\nreserva atômica (script Lua)\nDECR só se > 0\nhold com TTL de 10 min", shape=cylinder, fillcolor="#FFFFFF"];
+    db    [label="SQL Server / PostgreSQL (EF Core)\nfonte da verdade\ningressos, pedidos\nconstraint UNIQUE por ingresso\nlock otimista", shape=cylinder, fillcolor="#FFFFFF"];
+    kafka [label="Kafka (Confluent.Kafka / MassTransit)\neventos: reserva criada,\npagamento aprovado/recusado,\nreserva expirada", shape=cylinder, fillcolor="#FFFFFF"];
+  }
+
+  gateway_ext [label="Gateway de pagamento\n(externo)", shape=component, fillcolor="#FFF0F0"];
+  expira [label="Expiration Worker\n(.NET BackgroundService)\ndevolve ao estoque\nreservas não pagas", fillcolor="#FFFFFF"];
+  obs [label="Observabilidade\nOpenTelemetry + Serilog\nPrometheus / Grafana", shape=note, fillcolor="#FFFFFF"];
+
+  user -> cdn -> waf -> sala -> fila -> adm;
+  adm -> lb [label="token"];
+  lb -> gw;
+  gw -> cat;
+  gw -> res [label="reservar"];
+  res -> redis [label="1. decremento atômico"];
+  res -> db [label="2. grava reserva"];
+  res -> kafka;
+  gw -> ped;
+  ped -> pag;
+  pag -> gateway_ext [label="cobrança"];
+  gateway_ext -> pag [label="webhook", style=dashed];
+  pag -> kafka [label="aprovado / recusado"];
+  kafka -> ped [label="confirma pedido"];
+  ped -> db;
+  kafka -> notif;
+  kafka -> expira [style=dashed];
+  expira -> redis [label="devolve estoque", style=dashed];
+  redis -> adm [label="estoque restante\n(fecha a fila ao esgotar)", style=dashed, constraint=false, color="#C08030", fontcolor="#C08030"];
+  obs -> gw [style=dotted, arrowhead=none];
+}
